@@ -11,12 +11,6 @@ function defaultState() {
     confirmed: [false, false, false, false, false],
     prompts: ["", "", "", "", ""],
     previews: [null, null, null, null, null],
-    // [2026-09-20] Tracks which poses currently have an active edit applied
-    // (the instruction text, or null) - purely client-side, Python never
-    // echoes this back. It's what "New seed" checks to decide whether to
-    // re-roll the active edit (see rerollBtn.onclick) or do a normal base
-    // regeneration. Cleared whenever the base prompt is changed via "Apply
-    // prompt", since that's a deliberate "start fresh" action.
     editInstructions: [null, null, null, null, null],
     status: null,
     action: null,
@@ -33,24 +27,12 @@ function hideWidget(widget) {
   if (widget.element) widget.element.style.display = "none";
 }
 
-// Plain `widget.value = x` never fires the widget's own callback, which is
-// what tells ComfyUI the graph changed and needs re-saving. Skipping that is
-// why a toggle flipped via our custom controls could silently revert: switch
-// workflow tabs and back, and ComfyUI restores the last state that WAS
-// properly captured - before our change.
 function setWidgetValue(widget, value) {
   if (!widget) return;
   widget.value = value;
   widget.callback?.(value);
 }
 
-// [2026-09-19] Purely cosmetic feedback for the optional model/clip/vae
-// override sockets: when one is connected, its matching manual widget(s) are
-// dimmed and disabled to show they're being ignored (Python's _get_models()
-// is what actually enforces the override - this just keeps the UI honest).
-// These stay real native LiteGraph widgets, not DOM elements, so none of the
-// addDOMWidget/ResizeObserver/border-radius issues from the rest of this
-// node's UI apply here.
 const OVERRIDE_WIDGET_MAP = {
   model_override: ["unet_name", "identity_lora", "filter_bypass_lora"],
   clip_override: ["clip_name"],
@@ -247,11 +229,6 @@ function buildFaceDetailBox(faceWidgets) {
     setWidgetValue(faceDetailDenoise, v);
   };
 
-  // Re-reads the underlying widgets and syncs the visible controls. Needed
-  // because these controls are only initialized once, at DOM-build time,
-  // which happens before onConfigure loads a saved workflow's real widget
-  // values - without this, the box would show fresh-node defaults after a
-  // tab switch even though the widgets themselves hold the right values.
   function sync() {
     toggle.checked = !!faceDetail?.value;
     if (faceDetailType) detectSelect.value = faceDetailType.value;
@@ -266,38 +243,6 @@ function buildFaceDetailBox(faceWidgets) {
 
 function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
   const root = document.createElement("div");
-  // No border-radius here, deliberately: this node has its own teal bgcolor
-  // (set on the node itself, visible across the unet_name/ref_boost/etc. rows
-  // above this box), and a rounded corner on a differently-coloured box always
-  // shows a sliver of whatever's behind it in the cut-away curve, regardless
-  // of how precisely the box is sized - that's what was showing at the
-  // bottom-right corner. Flat corners have nothing to cut away, so there's no
-  // sliver possible no matter what colour the node itself has.
-  // [2026-09-19] min-height:100% REMOVED - it was the actual cause of both
-  // the node starting absurdly oversized AND the button/grey mismatch never
-  // going away no matter what applySize() did. It tied root's own rendered
-  // height to its parent (the ComfyUI-managed .dom-widget wrapper)'s CURRENT
-  // height. applySize() then measured root's height to decide how tall the
-  // wrapper SHOULD be - a closed loop: grow the wrapper -> root's floor grows
-  // to match -> that growth gets read back as "content needs more room" ->
-  // grow the wrapper again. Every correction fed the next one, compounding
-  // fast across the many resize ticks that fire during initial page load
-  // (images loading, ResizeObserver re-firing) - which is exactly the
-  // "starts absurdly tall" symptom, and made every height measurement
-  // unreliable regardless of how applySize() computed the target (which is
-  // also why the button/grey mismatch survived multiple different attempts
-  // at the computation itself - the computation was never the real bug).
-  // Root's height is now driven purely by its own content, with nothing
-  // upstream feeding back into that number - applySize() below is the only
-  // thing that resizes the wrapper, one direction, no loop.
-  // [2026-09-19] Extra bottom padding (24px, vs 8px on the other 3 sides) is
-  // a deliberate safety margin, not a layout requirement - every sizing bug
-  // in this node so far has been the wrapper ending a few px SHORT of root's
-  // real content, exposing the node's own rounded corner underneath in that
-  // gap. Overshooting is invisible (it's just more of root's own background
-  // colour); undershooting is what exposes the corner. Padding out the
-  // bottom guarantees a buffer no residual measurement imprecision can eat
-  // through, rather than continuing to chase pixel-perfect exactness.
   root.style.cssText =
     "display:flex;flex-direction:column;gap:8px;padding:8px 8px 24px 8px;background:#1b1b1f;" +
     "color:#e4e4e7;font-family:-apple-system,Segoe UI,sans-serif;font-size:12px;width:100%;" +
@@ -376,13 +321,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     applyBtn.textContent = "Apply prompt (same seed)";
     applyBtn.style.cssText =
       "padding:4px 2px;border-radius:4px;border:1px solid #3f3f46;background:#27272a;color:#e4e4e7;cursor:pointer;font-size:11px;";
-    // [2026-09-17] Andy: "even if you change it and mess it all up, you can
-    // hit default prompt and it will do that." Reverts THIS pose's prompt to
-    // its built-in default and regenerates with it - not just a text-field
-    // undo, since the default text only genuinely lives server-side
-    // (DEFAULT_PROMPTS/POSE_PROMPTS in the Python) and duplicating it here
-    // would risk drifting out of sync if that text is ever edited. Ported
-    // from the Klein sibling node's identical feature.
     const resetPromptBtn = document.createElement("button");
     resetPromptBtn.textContent = "↺ Reset prompt to default";
     resetPromptBtn.style.cssText =
@@ -392,11 +330,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     promptWrap.appendChild(resetPromptBtn);
     card.appendChild(promptWrap);
 
-    // [2026-09-20] Krea2Edit is an edit model too - this re-edits the pose's
-    // OWN already-generated pixels with a short targeted instruction (e.g.
-    // "add high heel shoes"), not a fresh regenerate from the guide/
-    // character references. Ported from the Klein sibling node's identical
-    // feature. Single-line input, not a full textarea - meant for short fixes.
     const editWrap = document.createElement("div");
     editWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;margin-top:2px;";
     const editInput = document.createElement("input");
@@ -410,11 +343,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     editBtn.style.cssText =
       "min-height:28px;padding:4px 2px;border-radius:4px;border:1px solid #a78bfa;background:#4c1d95;" +
       "color:#ede9fe;cursor:pointer;font-size:11px;";
-    // [2026-09-17] Only shown once this pose actually has an active edit
-    // (see refreshConfirmedVisual). Ported from the Klein sibling node's
-    // identical feature - New seed re-rolls an active edit rather than
-    // reverting it (by design, see reroll_edit), but there was no way back
-    // to the plain un-edited pose short of retyping the base prompt.
     const resetEditBtn = document.createElement("button");
     resetEditBtn.textContent = "↺ Reset edit";
     resetEditBtn.style.cssText =
@@ -433,17 +361,7 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     });
   }
 
-  // [2026-09-19] No in-node "final sheet" preview any more - the node's real
-  // character_sheet output already goes wherever the user's own SaveImage
-  // node puts it, so a second preview here was pure redundant screen space
-  // (and had briefly been a redundant SAVED FILE too, before that got
-  // reverted). See run()'s ui dict in the Python - it no longer sends a
-  // final_preview at all.
 
-  // [2026-09-20] Applies one edit instruction to every UNCONFIRMED pose in a
-  // single click, instead of retyping the same thing into all 5 boxes.
-  // Confirmed/locked poses are silently skipped server-side - same lock
-  // semantics as everything else here. Ported from the Klein sibling node.
   const editAllWrap = document.createElement("div");
   editAllWrap.style.cssText =
     "display:flex;flex-direction:column;gap:4px;padding:8px;background:#111114;" +
@@ -466,10 +384,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
   editAllWrap.appendChild(editAllInput);
   editAllWrap.appendChild(editAllBtn);
 
-  // [2026-09-23] Lives inside the same bordered edit-all box, directly under
-  // "Apply edit to all", instead of floating as its own separate box below -
-  // Andy asked for it grouped in with edit-all rather than looking like an
-  // unrelated third section.
   const buildBtn = document.createElement("button");
   buildBtn.textContent = "Build final sheet now";
   buildBtn.style.cssText =
@@ -486,57 +400,20 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
   }
 
   function applySize() {
-    // [2026-09-19] A delta-based version of this (node.size[1] + delta)
-    // could only ever nudge the node's CURRENT size - it never fixed an
-    // already-wrong size sitting in the saved workflow (e.g. left over from
-    // the min-height:100% runaway-growth bug below), because once the
-    // wrapper and root roughly agreed with each other, the delta came out
-    // near zero and the stale oversized node.size[1] just stayed put. This
-    // sets the total height ABSOLUTELY every time via node.computeSize() -
-    // LiteGraph's own aggregate of header + every widget above the DOM box +
-    // the DOM box's own height (domWidget.computeSize below is wired to
-    // measureHeight()) - so it self-corrects any stale size immediately
-    // rather than only reacting to future changes. This also fixes root's
-    // OWN sizing bug: root used to have min-height:100%, which tied its
-    // rendered height to its parent (the wrapper)'s CURRENT height - so
-    // growing the wrapper grew root's floor to match, which fed back in as
-    // "content needs more room", growing the wrapper again, compounding
-    // across the many resize ticks that fire during page load. That's what
-    // produced a node that started absurdly tall. min-height:100% is gone
-    // now (see root.style.cssText above), so root's height reflects real
-    // content only, with nothing feeding back into it.
     const width = Math.max(node.size[0], 820);
     const computed = node.computeSize?.() || [width, measureHeight()];
     node.setSize([width, Math.max(120, computed[1])]);
     node.setDirtyCanvas(true, true);
   }
 
-  // [2026-09-17] A fixed requestAnimationFrame count (even two) is a guess at
-  // when ComfyUI has actually attached this DOM widget to the live page and
-  // finished laying it out - and that guess was wrong in practice (node stayed
-  // oversized even after a real restart + hard refresh). ResizeObserver is the
-  // timing-independent fix: it fires exactly when root's real rendered size is
-  // known - on first attachment AND on every later content-driven layout
-  // change (prompt textarea show/hide, etc.) - so there's no frame count to
-  // get wrong. Height is applied directly (never Math.max'd against the
-  // previous size) so it can shrink back down too; a max-only growth policy
-  // is what let one bad transient measurement permanently inflate the node.
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => applySize()).observe(root);
   }
 
-  // Kept for call sites that want an immediate best-effort nudge right after
-  // an action; the ResizeObserver above is the real safety net and will
-  // correct the size shortly after regardless of whether this fires too early.
   function resize() {
     requestAnimationFrame(applySize);
   }
 
-  // [2026-09-18, merged from Codex's work] A confirmed pose is a lock, not
-  // just a green border - reroll/apply-prompt/editing the prompt text are all
-  // disabled while confirmed, so the only way to change a locked pose is to
-  // explicitly unconfirm it first (click Confirm again). Matches the Python
-  // side's own lock: to_generate now skips any pose where confirmed[i] is true.
   function refreshConfirmedVisual(i, isConfirmed) {
     const p = panels[i];
     p.rerollBtn.disabled = isConfirmed;
@@ -580,15 +457,10 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
 
     p.applyBtn.onclick = () => {
       const state = getState(stateWidget);
-      if (state.confirmed[i]) return; // locked - unconfirm first
+      if (state.confirmed[i]) return;
       state.prompts[i] = p.promptArea.value;
       state.confirmed[i] = false;
       state.editInstructions[i] = null;
-      // [2026-09-17] Explicit action type, NOT null - a null action is read
-      // server-side as "bare Queue Prompt", which under seed_mode=random
-      // rerolls every unconfirmed pose's seed and regenerates all 5 (see
-      // the Klein sibling node's identical fix - a YouTube comment caught
-      // this: editing just one pose's prompt was regenerating all 5).
       state.action = { type: "apply_prompt", pose: i };
       setState(stateWidget, state);
       refreshConfirmedVisual(i, false);
@@ -609,19 +481,8 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     };
 
     p.confirmBtn.onclick = () => {
-      // [2026-09-19] Confirm is a LOCAL toggle only - it must never submit a
-      // prompt, not even when it's the 5th/last one. Two earlier attempts at
-      // this both had Confirm silently trigger a ComfyUI run (auto-finalize
-      // on the last pose, then also a "durability save" queue on every single
-      // confirm) - explicitly rejected: confirming is for marking a pose as
-      // accepted, nothing else; the ONLY thing that should ever submit a
-      // prompt to build the sheet is clicking "Build final sheet now" itself.
-      // This does mean a confirmed-but-not-yet-finalized pose's lock still
-      // rides on whatever file it already has (temp, until a build or some
-      // other run happens to persist it) - that's an accepted tradeoff, not
-      // something to silently work around with a hidden extra run.
       const state = getState(stateWidget);
-      if (!state.confirmed[i] && !p.img.src) return; // nothing generated yet to confirm
+      if (!state.confirmed[i] && !p.img.src) return;
       const nowConfirmed = !state.confirmed[i];
       state.confirmed[i] = nowConfirmed;
       state.action = null;
@@ -633,7 +494,7 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     };
     p.rerollBtn.onclick = () => {
       const state = getState(stateWidget);
-      if (state.confirmed[i]) return; // locked - unconfirm first
+      if (state.confirmed[i]) return;
       const hasActiveEdit = !!state.editInstructions[i];
       const newSeed = Math.floor(Math.random() * 2147483647);
       state.seeds[i] = newSeed;
@@ -651,10 +512,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     };
 
     p.editBtn.onclick = () => {
-      // [2026-09-20] Re-edits this pose's OWN current pixels with a short
-      // instruction - not a fresh regenerate. Doesn't touch state.seeds[i]
-      // (the edit pass reuses whatever seed that pose already has; see
-      // run()'s "edit" action handling in the Python).
       const state = getState(stateWidget);
       if (state.confirmed[i]) return;
       const instruction = p.editInput.value.trim();
@@ -701,10 +558,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     queue();
   };
 
-  // Pure DOM render from a data snapshot - used both for a fresh server message
-  // (update) and for restoring the UI's appearance after ComfyUI tears the node
-  // down and rebuilds it (switching workflow tabs, reloading), where all we have
-  // is whatever was last persisted into the state_json widget.
   function renderState({ seeds, confirmed, prompts, previews, status }) {
     seeds = seeds || DEFAULT_SEEDS;
     confirmed = confirmed || [false, false, false, false, false];
@@ -722,7 +575,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
       p.placeholder.style.display = "none";
       p.seedLabel.textContent = `seed ${seeds[i]}`;
       refreshConfirmedVisual(i, !!confirmed[i]);
-      // never clobber text the user is actively typing in another field's box.
       if (prompts[i] !== undefined && document.activeElement !== p.promptArea) {
         p.promptArea.value = prompts[i];
       }
@@ -738,15 +590,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
   function update(message) {
     if (!message) return;
     const seeds = message.seeds || DEFAULT_SEEDS;
-    // [2026-09-19] Python sets "reset": true after finalizing a sheet - a
-    // completed run's confirm/seed locks no longer apply to whatever the user
-    // does next (e.g. swap in a different character photo and queue again),
-    // so this is the one case where the server's confirmed array should win
-    // over the client's. Every other message ignores message.confirmed and
-    // reads the CLIENT's own state instead, to avoid a race where a fast
-    // confirm-click on pose B lands while a slower response for a reroll on
-    // pose A is still in flight and would otherwise overwrite it with a
-    // stale array. [merged from Codex's work]
     const isReset = !!(Array.isArray(message.reset) ? message.reset[0] : message.reset);
     const confirmed = isReset ? [false, false, false, false, false] : getState(stateWidget).confirmed;
     const prompts = message.prompts || [];
@@ -755,11 +598,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
 
     renderState({ seeds, confirmed, prompts, previews, status });
 
-    // Python is authoritative for seeds/confirmed/previews once it has run;
-    // persist all of it into the hidden widget (so the UI can restore its
-    // appearance after the node is torn down and rebuilt - e.g. switching
-    // ComfyUI workflow tabs) and clear the one-shot action so a plain re-queue
-    // (or reopening the saved workflow) doesn't replay it.
     const st = getState(stateWidget);
     st.seeds = seeds;
     st.confirmed = confirmed;
@@ -779,12 +617,6 @@ function buildCharacterSheetUI(node, stateWidget, faceWidgets) {
     resize();
   }
 
-  // Initial paint from whatever was last persisted - runs before the node has
-  // ever executed in this browser session (e.g. right after a tab switch back).
-  // onNodeCreated fires before onConfigure loads the saved widget values, so
-  // this first call sees only the widget's fresh-node default; the real
-  // restore happens via onConfigure calling restore() again below, once the
-  // actual saved state_json value has been loaded into the widget.
   restore();
 
   return { root, update, restore, resize, measureHeight };
@@ -822,13 +654,6 @@ app.registerExtension({
       domWidget.computeSize = (width) => [width, ui.measureHeight()];
       this._museCharacterSheetUI = ui;
 
-      // buildCharacterSheetUI already ran an initial restore()/resize() before
-      // returning; no need to duplicate that here (that duplicate, using
-      // Math.max(this.size[1], ...) as a growth-only floor, is what produced
-      // the oversized node - see resize() in the JS for the full explanation).
-      // Deferred one tick: the optional model/clip/vae sockets exist on
-      // this.inputs by now, but a saved workflow's links aren't restored
-      // until after onNodeCreated returns.
       setTimeout(() => applyOverrideState(this), 0);
       return result;
     };
@@ -853,14 +678,9 @@ app.registerExtension({
       const stateWidget = (this.widgets || []).find((w) => w.name === "state_json");
       if (stateWidget) {
         const state = getState(stateWidget);
-        state.action = null; // never replay a stale action from a saved workflow
+        state.action = null;
         setState(stateWidget, state);
       }
-      // onNodeCreated's initial paint ran before this saved data was loaded into
-      // the widgets (it only saw the fresh-node default) - repaint now that the
-      // real seeds/confirmed/prompts/previews are actually in state_json. This
-      // is what restores the UI's appearance after ComfyUI tears the node down
-      // and rebuilds it, e.g. switching workflow tabs and back.
       this._museCharacterSheetUI?.restore();
       setTimeout(() => applyOverrideState(this), 0);
       return result;

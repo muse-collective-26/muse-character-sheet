@@ -1,13 +1,3 @@
-"""Non-generative, aspect-preserving character-sheet alignment. No model patches.
-
-[2026-09-23] Bundled directly into this package (previously lived in a
-local-only, never-published ComfyUI-Muse-Sheet-Alignment folder) so this repo
-is self-contained - no separate custom node install required to line up the
-final sheet's panels. The sibling Klein repo bundles an identical copy of
-this same file for the same reason; loading both packages registers
-"MuseSheetAlignFigure" twice (ComfyUI logs a harmless duplicate-registration
-warning, one copy just wins - the code is byte-identical either way).
-"""
 import logging
 import torch
 import torch.nn.functional as F
@@ -35,7 +25,6 @@ class MuseSheetAlignFigure:
         if image.ndim != 4 or image.shape[-1] != 3:
             raise ValueError("Expected an RGB IMAGE batch.")
         if mask is None:
-            # White-background mannequin guides only. Generated views use RMBG masks.
             mask = (1.0 - image.min(dim=-1).values).clamp(0, 1)
         if mask.ndim == 2:
             mask = mask.unsqueeze(0)
@@ -47,7 +36,6 @@ class MuseSheetAlignFigure:
         result = []
         for i, frame in enumerate(image):
             foreground = mask[min(i, mask.shape[0]-1)] > threshold
-            # Ignore isolated one-pixel mask noise, retaining disconnected shoes/hair.
             rows = torch.where(foreground.sum(dim=1) >= 3)[0]
             cols = torch.where(foreground.sum(dim=0) >= 3)[0]
             if not len(rows) or not len(cols):
